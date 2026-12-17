@@ -569,6 +569,16 @@ bool selectRandomSleepImage(SleepImageMode mode, SleepImageSelection& selection,
   return true;
 }
 
+bool cleanPanelBeforeSleepScreen(const GfxRenderer& renderer) {
+  if (!gpio.deviceIsX3()) return false;
+
+  // Give X3 a separate white frame to help reduce page ghosting. The blocking
+  // refresh finishes before the framebuffer is reused for the sleep image.
+  renderer.clearScreen();
+  renderer.displayBuffer(HalDisplay::FULL_REFRESH);
+  return true;
+}
+
 }  // namespace
 
 void SleepActivity::onEnter() {
@@ -598,6 +608,12 @@ void SleepActivity::onEnter() {
 
   if (!sleepPopupShown) showSleepPopup();
   if (APP_STATE.lastSleepFromReader) renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+
+  // Blank already refreshes white. Overlay modes decide when their background is known.
+  if (sleepScreen != CrossPointSettings::BLANK && sleepScreen != CrossPointSettings::OVERLAY &&
+      sleepScreen != CrossPointSettings::COVER_OVERLAY) {
+    cleanPanelBeforeSleepScreen(renderer);
+  }
 
   switch (sleepScreen) {
     case (CrossPointSettings::SLEEP_SCREEN_MODE::BLANK):
@@ -769,10 +785,9 @@ void SleepActivity::renderCustomSleepScreen() const {
   renderDefaultSleepScreen();
 }
 
-// Sleep screens paint with a single HALF refresh (stock parity): the OEM X4
-// firmware's only clean refresh in normal operation is the single-pass 0xD7
-// sequence, used once for the sleep image. It never runs the multi-flash GC
-// waveform (0xF7) that FULL_REFRESH selects (#2471's blinking complaint).
+// Keep the final B/W sleep paint at HALF for X4 stock parity. Its OEM firmware
+// uses the single-pass 0xD7 sequence for sleep, not the multi-flash 0xF7 GC
+// waveform that FULL_REFRESH selects on X4 (#2471's blinking complaint).
 void SleepActivity::renderDefaultSleepScreen() const {
   // Page Overlay can fall back here after keeping the reader's Night Mode.
   display.setInverted(false);
@@ -948,6 +963,7 @@ void SleepActivity::renderCoverSleepScreen() const {
     if (bitmap.parseHeaders() == BmpReaderError::Ok) {
       LOG_DBG("SLP", "Rendering sleep cover: %s", coverBmpPath.c_str());
       if (SETTINGS.sleepScreen == CrossPointSettings::COVER_OVERLAY) {
+        cleanPanelBeforeSleepScreen(renderer);
         renderOverlaySleepScreen(&bitmap);
         file.close();
         return;
@@ -1133,11 +1149,17 @@ void SleepActivity::renderOverlaySleepScreen(Bitmap* cover) const {
 
     if (!backgroundWasRebuilt) {
       LOG_DBG("SLP", "Page re-render failed, using white background");
-      renderer.clearScreen();
     }
   } else {
     LOG_DBG("SLP", "No current screen snapshot available for overlay sleep screen");
-    renderer.clearScreen();
+  }
+
+  if (!cover && !backgroundAvailable) {
+    // Cover Overlay already uses normal polarity. With neither a cover nor a
+    // reader page, establish a physical white base before Direct grayscale.
+    if (SETTINGS.sleepScreen != CrossPointSettings::COVER_OVERLAY || !cleanPanelBeforeSleepScreen(renderer)) {
+      renderer.clearScreen();
+    }
   }
 
   // Remove the live battery strip from the preserved/reconstructed reader page so the
@@ -1416,6 +1438,10 @@ void SleepActivity::renderOverlaySleepScreen(Bitmap* cover) const {
     if (overlayCandidateFailed) {
       LOG_ERR("SLP", "Overlay image was found but could not be drawn; falling back to default sleep screen");
       renderer.setOrientation(savedOrientation);
+      // The default screen replaces the reader page that skipped the initial cleanup.
+      if (backgroundAvailable && SETTINGS.sleepScreen == CrossPointSettings::COVER_OVERLAY) {
+        cleanPanelBeforeSleepScreen(renderer);
+      }
       return renderDefaultSleepScreen();
     }
     if (!backgroundAvailable) {

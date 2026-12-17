@@ -1,3 +1,9 @@
+## [Unreleased]
+
+### Fixed
+
+- Add a white clearing refresh on Xteink X3 to help reduce ghosting on generated sleep screens. Blank and screens that retain the reading page skip the extra clear.
+
 ## [v2.0.0] - 2026-11-24
 
 ### Added
